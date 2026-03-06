@@ -1,0 +1,16 @@
+# ------ build artefacts ------
+dist/
+coverage/
+junit.xml
+
+# ------ local env ------
+.env
+*.env.local
+
+# ------ Node ------
+node_modules/
+npm-debug.log*
+
+# ------ OS artefacts ------
+.DS_Store
+Thumbs.db

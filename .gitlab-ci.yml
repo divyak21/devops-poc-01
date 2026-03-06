@@ -1,0 +1,179 @@
+# ============================================================
+# GitLab CI/CD Pipeline — gitlab-cicd-demo
+# ============================================================
+# Branch strategy:
+#   main        → build → test → deploy to PRODUCTION
+#   develop     → build → test → deploy to DEVELOPMENT
+#   feature/*   → build → test only (no deployment)
+# ============================================================
+
+# --------------- Global defaults ---------------
+default:
+  image: node:18-alpine
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - node_modules/
+  before_script:
+    - echo "Running on branch $CI_COMMIT_BRANCH (commit $CI_COMMIT_SHORT_SHA)"
+
+# --------------- Pipeline stages ---------------
+stages:
+  - install
+  - build
+  - test
+  - deploy
+
+# --------------- Reusable anchors ---------------
+.only_main: &only_main
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+.only_develop: &only_develop
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+
+.feature_or_mr: &feature_or_mr
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+    - if: '$CI_MERGE_REQUEST_IID'          # also run in MR pipelines
+
+# ============================================================
+# STAGE 1 — install
+# ============================================================
+install_deps:
+  stage: install
+  script:
+    - echo "📦 Installing Node.js dependencies..."
+    - npm ci --prefer-offline
+  artifacts:
+    paths:
+      - node_modules/
+    expire_in: 1 hour
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_MERGE_REQUEST_IID'
+
+# ============================================================
+# STAGE 2 — build
+# ============================================================
+build_app:
+  stage: build
+  dependencies:
+    - install_deps
+  script:
+    - echo "🔨 Building application..."
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 day
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_MERGE_REQUEST_IID'
+
+# ============================================================
+# STAGE 3 — test
+# ============================================================
+test_unit:
+  stage: test
+  dependencies:
+    - install_deps
+  script:
+    - echo "🧪 Running unit tests..."
+    - npm run test:unit
+  coverage: '/Lines\s*:\s*(\d+\.?\d*)%/'
+  artifacts:
+    reports:
+      junit: junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage/cobertura-coverage.xml
+    paths:
+      - coverage/
+    expire_in: 7 days
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_MERGE_REQUEST_IID'
+
+test_lint:
+  stage: test
+  dependencies:
+    - install_deps
+  script:
+    - echo "🔍 Running lint checks..."
+    - npm run lint
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_MERGE_REQUEST_IID'
+
+test_integration:
+  stage: test
+  dependencies:
+    - install_deps
+    - build_app
+  script:
+    - echo "🔗 Running integration tests..."
+    - npm run test:integration
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ============================================================
+# STAGE 4 — deploy
+# NOTE: Feature branches are intentionally excluded from ALL
+#       deploy jobs. Only 'develop' and 'main' deploy.
+# ============================================================
+
+# ---------- Deploy to DEVELOPMENT (develop branch only) ----------
+deploy_dev:
+  stage: deploy
+  dependencies:
+    - build_app
+  environment:
+    name: development
+    url: http://$DEV_SERVER
+    action: start
+  variables:
+    DEPLOY_ENV: "development"
+    SERVER: $DEV_SERVER
+  script:
+    - echo "🚀 Deploying to DEVELOPMENT environment..."
+    - echo "   Target server  : $DEV_SERVER"
+    - echo "   Commit SHA     : $CI_COMMIT_SHORT_SHA"
+    - chmod +x scripts/deploy.sh
+    - scripts/deploy.sh
+  <<: *only_develop
+  resource_group: development   # prevent concurrent deployments
+
+# ---------- Deploy to PRODUCTION (main branch only) ----------
+deploy_prod:
+  stage: deploy
+  dependencies:
+    - build_app
+  environment:
+    name: production
+    url: http://$PROD_SERVER
+    action: start
+  variables:
+    DEPLOY_ENV: "production"
+    SERVER: $PROD_SERVER
+  script:
+    - echo "🚀 Deploying to PRODUCTION environment..."
+    - echo "   Target server  : $PROD_SERVER"
+    - echo "   Commit SHA     : $CI_COMMIT_SHORT_SHA"
+    - chmod +x scripts/deploy.sh
+    - scripts/deploy.sh
+  when: manual                # require a human click for production
+  <<: *only_main
+  resource_group: production  # prevent concurrent deployments
